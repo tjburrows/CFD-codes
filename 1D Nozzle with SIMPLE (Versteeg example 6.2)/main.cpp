@@ -6,7 +6,9 @@
 #include <omp.h>
 #include <string.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <vector>
 
@@ -64,7 +66,8 @@ const int Nm2 = N - 2;
 const double dx = L / Nm1;  //  delta x
 const double THRESHinner =
     THRESH / 150.0;               //  Inner iteration residual threshold
-const double Mexact = sqrt(0.2);  //  Exact solution mass flow rate
+const double Mexact =
+    Af * sqrt(2.0 * rho * (Pi - Po));  //  Exact solution mass flow rate
 const double De = 0.0, Dw = 0.0;  //  Diffusion coefficients
 
 //  Data types
@@ -104,9 +107,9 @@ int main() {
 
     //  Declare variables
     Pvec xP{}, areaP{}, p{}, pPrime{}, aWp{}, aEp{}, aPp{}, aPpinv{}, bPrimep{},
-        pPrev{}, Pexsoln{};
+        pPrev{}, Pexsoln{}, pOld{};
     Uvec xU{}, areaU{}, u{}, uStar{}, d{}, mfr{}, Su{}, uPrev{}, Uexsoln{},
-        uHat{}, aPu{}, aEu{}, aWu{}, aPuinv{};
+        uHat{}, aPu{}, aEu{}, aWu{}, aPuinv{}, uStarOld{};
     double dif{}, UP{}, UE{}, UW{}, temp{}, PP{}, totaldif{}, totaldif0{},
         start{}, stop{}, uError{}, pError{};
     int Mcount{}, Pcount{}, Pprimecount{};
@@ -115,8 +118,8 @@ int main() {
 #if defined(USE_AMGCL)
     double amgerror{};
     std::vector<int> ptr{}, col{};
-    vector<double> val{}, rhs2{};
-    vector<double> x(N, 0.0);
+    std::vector<double> val{}, rhs2{};
+    std::vector<double> x(N, 0.0);
 
     //  Define backend
     typedef amgcl::backend::builtin<double> Backend;
@@ -212,27 +215,28 @@ int main() {
             poisson(N, ptr, col, val, rhs2, aWp, aEp, aPp, bPrimep, 1, PP);
             //  define solver
             Solver solveP(std::tie(N, ptr, col, val));
-            x.clear();
-            x.reserve(N);
+            x.assign(N, 0.0);
             //  solve
             std::tie(Pcount, amgerror) = solveP(rhs2, x);
             //  copy solution to pressure array
-            copy_n(x.begin(), N, p.begin());
+            std::copy_n(x.begin(), N, p.begin());
 #else
             dif = 1.0;
             Pcount = 0;
             //  define first pressure value (probabaly redundant)
-            p[0] = Pi - 0.5 * P2(uPrev[0] * areaU[0] / areaP[0]);
+            p[0] = Pi - 0.5 * rho * P2(uPrev[0] * areaU[0] / areaP[0]);
             //  define last pressure value
-            p[Nm1] = 0.0;
+            p[Nm1] = Po;
 
             //  Iterate until pressure residual converges
-            while (dif > THRESH) {
+            while (dif > THRESHinner) {
                 dif = 0.0;
+                pOld = p;
 #pragma omp parallel for private(temp, PP, rhs) reduction(+ : dif)
                 for (int i = 1; i < Nm1; i++) {
-                    temp = p[i];
-                    rhs = aWp[i] * p[i - 1] + aEp[i] * p[i + 1] + bPrimep[i];
+                    temp = pOld[i];
+                    rhs = aWp[i] * pOld[i - 1] + aEp[i] * pOld[i + 1] +
+                          bPrimep[i];
                     dif += P2(rhs - temp * aPp[i]);
                     PP = rhs * aPpinv[i];
                     //  under-relaxation
@@ -258,34 +262,34 @@ int main() {
         momentum(Nm1, ptr, col, val, rhs2, aWu, aEu, aPu, Su);
         //  define momentum solver
         Solver solveM(std::tie(Nm1, ptr, col, val));
-        x.clear();
-        x.reserve(Nm1);
+        x.assign(Nm1, 0.0);
         //  solve
         std::tie(Mcount, amgerror) = solveM(rhs2, x);
         //  copy solution to uStar
-        copy_n(x.begin(), Nm1, uStar.begin());
+        std::copy_n(x.begin(), Nm1, uStar.begin());
 #else
         //  Iterate until uStar converges
         dif = 1.0;
         while (dif > THRESHinner) {
             dif = 0.0;
+            uStarOld = uStar;
 #pragma omp parallel for private(UP, UE, UW, temp, rhs) reduction(+ : dif)
             for (int i = 0; i < Nm1; i++) {
-                UP = uStar[i];
+                UP = uStarOld[i];
                 switch (i) {
                     //  Edge cases
                     case 0: {
                         rhs = Su[i];
                     } break;
                     case Nm2: {
-                        UW = uStar[i - 1];
+                        UW = uStarOld[i - 1];
                         rhs = aWu[i] * UW + Su[i];
                     } break;
 
                     //  Interior
                     default: {
-                        UE = uStar[i + 1];
-                        UW = uStar[i - 1];
+                        UE = uStarOld[i + 1];
+                        UW = uStarOld[i - 1];
                         rhs = aWu[i] * UW + aEu[i] * UE + Su[i];
                     }
                 }
@@ -320,20 +324,20 @@ int main() {
         poisson(N, ptr, col, val, rhs2, aWp, aEp, aPp, bPrimep, 0);
         //  define solver
         Solver solvePprime(std::tie(N, ptr, col, val));
-        x.clear();
-        x.reserve(N);
+        x.assign(N, 0.0);
         //  solve
         std::tie(Pprimecount, amgerror) = solvePprime(rhs2, x);
         //  copy solution to pprime
-        copy_n(x.begin(), N, pPrime.begin());
+        std::copy_n(x.begin(), N, pPrime.begin());
 #else
         //  Iterate until P' converges
         while (dif > THRESHinner) {
             dif = 0.0;
+            pOld = pPrime;
 #pragma omp parallel for private(temp, PP, rhs) reduction(+ : dif)
             for (int i = 1; i < Nm1; i++) {
-                temp = pPrime[i];
-                rhs = aWp[i] * pPrime[i - 1] + aEp[i] * pPrime[i + 1] +
+                temp = pOld[i];
+                rhs = aWp[i] * pOld[i - 1] + aEp[i] * pOld[i + 1] +
                       bPrimep[i];
                 //  calculate residual
                 dif += P2(rhs - temp * aPp[i]);
@@ -365,20 +369,20 @@ int main() {
             //  Correct pressure, except on edges
             PP = p[i];
             if (i == 0) {
-                PP = Pi - 0.5 * P2(u[0]) * P2(areaU[0] / areaP[0]);
-            } else {
+                PP = Pi - 0.5 * rho * P2(u[0] * areaU[0] / areaP[0]);
+            } else if (METHOD == 0) {
                 //  under-relaxation
-                if (METHOD == 0)
-                    PP += OMEGAp * pPrime[i];
-                else
-                    PP += pPrime[i];
+                PP += OMEGAp * pPrime[i];
             }
             if (i == 0 || METHOD != 1) p[i] = PP;
             totaldif += P2(pPrev[i] - p[i]);
         }
 
         //  Calculate L2 norm of pressure and velocity difference
-        if (outer == 0) totaldif0 = 1.0 / sqrt(totaldif / (2.0 * Nm1));
+        if (outer == 0) {
+            double norm0 = sqrt(totaldif / (2.0 * Nm1));
+            totaldif0 = (norm0 > 0.0) ? (1.0 / norm0) : 1.0;
+        }
 
         totaldif = sqrt(totaldif / ((2.0 * Nm1))) * totaldif0;
 
@@ -402,18 +406,19 @@ int main() {
             if (totaldif < THRESH) {
                 //  Calculate mass flow rate
 #pragma omp parallel for
-                for (int i = 0; i < N; i++) mfr[i] = rho * areaU[i] * u[i];
+                for (int i = 0; i < Nm1; i++) mfr[i] = rho * areaU[i] * u[i];
 
                 stop = omp_get_wtime();
                 printMatrix("Mass Flow Rate", mfr);
                 printMatrix("u", u);
                 if (METHOD == 1) printMatrix("uHat", uHat);
                 printMatrix("p", p);
-                printf("\nTime: %.3e s", stop - start);
+                printf("\nTime: %.3e s\n", stop - start);
                 break;
             }
         }
-        if (isnan(totaldif) || isinf(totaldif) || !isnormal(dif))
+        if (std::isnan(totaldif) || std::isinf(totaldif) ||
+            std::isnan(dif) || std::isinf(dif))
             throwError("dif error\n");
     }
     return 0;
@@ -463,9 +468,9 @@ void calcuHat(const int &i, Uvec &uHat, const Pvec &p, const Uvec &areaU,
             Aw = areaP[i];
             Ae = areaP[i + 1];
 
-            //  Flux terms (rho == 1)
-            Fw = 0.5 * Aw * (UP + UW);
-            Fe = 0.5 * Ae * (UP + UE);
+            //  Flux terms
+            Fw = 0.5 * rho * Aw * (UP + UW);
+            Fe = 0.5 * rho * Ae * (UP + UE);
 
             //  Upwind difference coefficients
             aW = std::max(Fw, 0.0);
@@ -494,10 +499,12 @@ void solnError(double &perror, double &uerror, const Pvec &p,
 }
 
 //  Exact solution for pressure
-double Pexact(const double &area) { return 10.0 - 0.5 * P2(Mexact) / P2(area); }
+double Pexact(const double &area) {
+    return Pi - 0.5 * P2(Mexact) / (rho * P2(area));
+}
 
 //  Exact solution for velocity
-double Uexact(const double &area) { return Mexact / area; }
+double Uexact(const double &area) { return Mexact / (rho * area); }
 
 // Assembles matrix for pressure equation
 void poisson(const int &n, std::vector<int> &ptr, std::vector<int> &col,
@@ -521,7 +528,7 @@ void poisson(const int &n, std::vector<int> &ptr, std::vector<int> &col,
         } else if (mode == 1 && i == n - 1) {
             col.push_back(i);
             val.push_back(1.0);
-            rhs[i] = 0.0;
+            rhs[i] = Po;
         } else if (mode == 1 && i == 0) {
             col.push_back(i);
             val.push_back(1.0);
@@ -602,7 +609,7 @@ void buildMomentumCoeffs(const Pvec &p, const Pvec &areaP, const Uvec &uPrev,
         //  Source term
         UP = uPrev[i];
         Su[i] = dPdx * Vol;
-        if (i == 0) Su[i] += P2(UP * areaU[i]) / areaP[i];
+        if (i == 0) Su[i] += rho * P2(UP * areaU[i]) / areaP[i];
 
         //  Neighbor velocities
         if (i != Nm2) UE = uPrev[i + 1];
@@ -612,16 +619,16 @@ void buildMomentumCoeffs(const Pvec &p, const Pvec &areaP, const Uvec &uPrev,
         Aw = areaP[i];
         Ae = areaP[i + 1];
 
-        //  Flux terms (rho == 1)
+        //  Flux terms
         if (i == 0)
-            Fw = areaU[i] * UP;
+            Fw = rho * areaU[i] * UP;
         else
-            Fw = 0.5 * Aw * (UP + UW);
+            Fw = 0.5 * rho * Aw * (UP + UW);
 
         if (i == Nm2)
-            Fe = areaU[i] * UP;
+            Fe = rho * areaU[i] * UP;
         else
-            Fe = 0.5 * Ae * (UP + UE);
+            Fe = 0.5 * rho * Ae * (UP + UE);
 
         //  Upwind difference coefficients
         if (i == 0)
@@ -652,10 +659,10 @@ void buildPressureCoeffs(Pvec &aWp, Pvec &aEp, Pvec &aPp, Pvec &aPpinv,
     double Fw{}, Fe{};
 #pragma omp parallel for private(Fw, Fe)
     for (int i = 1; i < Nm1; i++) {
-        aWp[i] = d[i - 1] * areaU[i - 1];
-        aEp[i] = d[i] * areaU[i];
-        Fw = usource[i - 1] * areaU[i - 1];
-        Fe = usource[i] * areaU[i];
+        aWp[i] = rho * d[i - 1] * areaU[i - 1];
+        aEp[i] = rho * d[i] * areaU[i];
+        Fw = rho * usource[i - 1] * areaU[i - 1];
+        Fe = rho * usource[i] * areaU[i];
 
         aPp[i] = aWp[i] + aEp[i];
         aPpinv[i] = 1.0 / aPp[i];
