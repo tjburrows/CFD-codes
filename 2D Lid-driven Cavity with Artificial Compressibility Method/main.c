@@ -47,9 +47,9 @@ int main(void) {
     double *Up = malloc_vectord(N * N);
     double *Vp = malloc_vectord(N * N);
     double *Pp = malloc_vectord(N * N);
-    double *x = malloc_vectord(N * N);
-    double *y = malloc_vectord(N * N);
-    double dp, pmean, start, stop, du, Pe;
+    double *x = malloc_vectord(N);
+    double *y = malloc_vectord(N);
+    double dp, pmean, start, stop, du;
 
     // Initialize variables
     double dx = H / (N - 2);
@@ -89,11 +89,12 @@ int main(void) {
         // Start parallel block
 #pragma omp parallel
         {
-            // Get thread ID
+            // Get thread ID and actual team size
             int tid = omp_get_thread_num();
+            int nthreads = omp_get_num_threads();
 
             // Solve for U, V, P with round-robin parallel scheme over i
-            for (int i = 1 + tid; i < N - 1; i += THREADS) {
+            for (int i = 1 + tid; i < N - 1; i += nthreads) {
                 for (int j = 1; j < N - 1; j++) {
                     U[LU(i, j, N)] =
                         Up[LU(i, j, N)] +
@@ -149,8 +150,12 @@ int main(void) {
             printf("pav:\t%.3e\n", pmean);
         }
 
-        // Stop if dp/dt is below specified threshold
-        if (dp<THRESH & k> 50) break;
+        // Stop if diverged or dp is below specified threshold
+        if (isnan(dp) || isinf(dp)) {
+            printf("Diverged at iteration %d\n", k);
+            break;
+        }
+        if (dp < THRESH && k > 50) break;
     }
 
     // Print execution time
@@ -203,6 +208,7 @@ void linspace(double *array, double start, double stop, int num) {
 double *malloc_vectord(int n1) {
     if (n1 <= 0) {  // Checks for invalid inputs
         printf("Invalid input into malloc_vectord\n");
+        return NULL;
     } else {
         double *mat = malloc(n1 * sizeof(double));
         if (mat == NULL) printf("Error allocating memory!");
@@ -237,8 +243,8 @@ void datwrite(char filename[], char name1[], double *x, char name2[], double *y,
             "ZONE T=\"%s\" I=%d J=%d F=POINT\n",
             filename, name1, name2, name3, name4, name5, filename, N - 2,
             N - 2);
-    for (int i = 1; i < N - 1; i++) {
-        for (int j = 1; j < N - 1; j++) {
+    for (int j = 1; j < N - 1; j++) {
+        for (int i = 1; i < N - 1; i++) {
             fprintf(f, "%.10e, %.10e, %.10e, %.10e, %.10e\n", x[i], y[j],
                     value3[LU(i, j, N)], value4[LU(i, j, N)],
                     value5[LU(i, j, N)]);
