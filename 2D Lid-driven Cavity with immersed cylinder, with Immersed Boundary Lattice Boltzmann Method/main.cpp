@@ -46,7 +46,7 @@ const int       BC          = 2;    //  0 = Couette, 1 = Poiseuille, 2 = Lid dri
 const int     			Q       = 9;
 const double            MAXITER = 1E10;
 const double            NU      = Utop * N / Re;
-const double            TAU     = NU * 3.0 + 0.5;;
+const double            TAU     = NU * 3.0 + 0.5;
 const double            MAGIC   = 0.25;
 const double            RHO0    = 1.0;
 const double            U0      = 0.0;
@@ -101,7 +101,7 @@ int main() {
 
     //  Main Loop
     start = omp_get_wtime();
-    for (unsigned int t = 0; t < MAXITER; t++) {
+    for (unsigned long long t = 0; t < static_cast<unsigned long long>(MAXITER); t++) {
 
         //  Collide
         switch(MCollide){

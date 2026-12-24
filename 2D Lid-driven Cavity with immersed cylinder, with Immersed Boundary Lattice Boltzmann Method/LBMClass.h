@@ -57,7 +57,7 @@ public:
         //  Initialize x
         if (MBounds == 0){
             linspace(_x,(0.5 / N), (N - 0.5) / (double) N,N);
-            linspace(_y,(0.5 / M), (M - 0.5) / (double) N,M);
+            linspace(_y,(0.5 / N), (M - 0.5) / (double) N,M);
         }
 
         else{
@@ -109,8 +109,8 @@ public:
 //        _GS[8] = _omega_nu;
 
 
-        sprintf(_filename1,"Solution_n=%d_m=%d_Re=%.0f_BCM=%d_CM=%d_G=%0.2f_U=%0.2f.dat",N,M,Re,MBounds,MCollide, GAMMA, Utop);
-        sprintf(_filename2,"Error_n=%d_m=%d_Re=%.0f_BCM=%d_CM=%d_G=%0.2f_U=%0.2f.txt",N,M,Re,MBounds,MCollide, GAMMA,Utop);
+        snprintf(_filename1, sizeof(_filename1), "Solution_n=%d_m=%d_Re=%.0f_BCM=%d_CM=%d_G=%0.2f_U=%0.2f.dat",N,M,Re,MBounds,MCollide, GAMMA, Utop);
+        snprintf(_filename2, sizeof(_filename2), "Error_n=%d_m=%d_Re=%.0f_BCM=%d_CM=%d_G=%0.2f_U=%0.2f.txt",N,M,Re,MBounds,MCollide, GAMMA,Utop);
 
         //  Initialize f
         int ind1,ind2;
@@ -176,7 +176,7 @@ public:
 			//	Velocity of boundary
 			for (int i = 0; i < IBN; i++){
 				_IBub[i] = 0.0;
-				_IBub[i] = 0.0;
+				_IBvb[i] = 0.0;
 			}
 			
 			//  Calculate matrix A
@@ -230,8 +230,8 @@ public:
                     ind2 = LU3(i, j, k);
                     _fstar[ind2] = (1.0 - _OMEGA) * _f1[ind2] + _OMEGA * calcfeq(k, ind1);
 					Fsource = (1.0 - 0.5 * _OMEGA) * w[k] *
-							  (3.0 * (c[k][0] - _u1[ind1]) + 9.0 * (c[k][0] * _u1[ind1] + c[k][1] * _u2[ind1]) * c[k][0]) * fTotalx +
-							  (3.0 * (c[k][1] - _u2[ind1]) + 9.0 * (c[k][0] * _u1[ind1] + c[k][1] * _u2[ind1]) * c[k][1]) * fTotaly;
+							  ((3.0 * (c[k][0] - _u1[ind1]) + 9.0 * (c[k][0] * _u1[ind1] + c[k][1] * _u2[ind1]) * c[k][0]) * fTotalx +
+							   (3.0 * (c[k][1] - _u2[ind1]) + 9.0 * (c[k][0] * _u1[ind1] + c[k][1] * _u2[ind1]) * c[k][1]) * fTotaly);
 					_fstar[ind2] += Fsource;
                 }
             }
@@ -242,19 +242,25 @@ public:
     }
 
     inline void collideTRT(){
-        double fplus{},fminus{},feqplus{},feqminus{},feq[9]{};
+        double fplus{},fminus{},feqplus{},feqminus{},feq[9]{},Fsource[9]{},fTotalx{},fTotaly{};
         int ind1{},l{},notl{};
-#pragma omp parallel for private(fplus,fminus,feqplus,feqminus,feq,l,notl,ind1) collapse(2)
+#pragma omp parallel for private(fplus,fminus,feqplus,feqminus,feq,Fsource,fTotalx,fTotaly,l,notl,ind1) collapse(2)
         for (int i = 0; i < N; i++){
             for (int j = 0; j < M; j++){
                 ind1 = LU2(i, j);
-                for (int k = 0; k < Q; k++)
+                fTotalx = _forceX[ind1] + _fBodyX;
+                fTotaly = _forceY[ind1] + _fBodyY;
+                for (int k = 0; k < Q; k++) {
                     feq[k] = calcfeq(k,ind1);
+                    Fsource[k] = w[k] *
+                                 ((3.0 * (c[k][0] - _u1[ind1]) + 9.0 * (c[k][0] * _u1[ind1] + c[k][1] * _u2[ind1]) * c[k][0]) * fTotalx +
+                                  (3.0 * (c[k][1] - _u2[ind1]) + 9.0 * (c[k][0] * _u1[ind1] + c[k][1] * _u2[ind1]) * c[k][1]) * fTotaly);
+                }
 
                 //  Rest population
                 fplus = _f1[LU3(i,j,0)];
                 feqplus = feq[0];
-                _fstar[LU3(i, j, 0)] = _f1[LU3(i, j, 0)] - _OMEGA * (fplus - feqplus);
+                _fstar[LU3(i, j, 0)] = _f1[LU3(i, j, 0)] - _OMEGA * (fplus - feqplus) + (1.0 - 0.5 * _OMEGA) * Fsource[0];
 
                 for (int k = 0; k < 4; k++) {
                     l = half[k];
@@ -263,11 +269,13 @@ public:
                     fminus = 0.5 * (_f1[LU3(i,j,l)] - _f1[LU3(i,j,notl)]);
                     feqplus = 0.5 * (feq[l] + feq[notl]);
                     feqminus = 0.5 * (feq[l] - feq[notl]);
+                    double Fplus = 0.5 * (Fsource[l] + Fsource[notl]);
+                    double Fminus = 0.5 * (Fsource[l] - Fsource[notl]);
 
                     fplus = _OMEGA * (fplus - feqplus);
                     fminus = _OMEGAm * (fminus - feqminus);
-                    _fstar[LU3(i, j, l)] = _f1[LU3(i, j, l)] - fplus - fminus;
-                    _fstar[LU3(i, j, notl)] = _f1[LU3(i, j, notl)] - fplus + fminus;
+                    _fstar[LU3(i, j, l)] = _f1[LU3(i, j, l)] - fplus - fminus + (1.0 - 0.5 * _OMEGA) * Fplus + (1.0 - 0.5 * _OMEGAm) * Fminus;
+                    _fstar[LU3(i, j, notl)] = _f1[LU3(i, j, notl)] - fplus + fminus + (1.0 - 0.5 * _OMEGA) * Fplus - (1.0 - 0.5 * _OMEGAm) * Fminus;
                 }
             }
         }
@@ -357,7 +365,7 @@ public:
 	
 	//	Wind tunnel simulation
 	inline void uniformFlow(){
-		double rho{1.0}, sixth=1.0/6.0,twothirds=2.0/3.0,twelfth=1.0/12.0,Ucorner{};
+		double rho{1.0}, sixth=1.0/6.0,twothirds=2.0/3.0;
 		
 		//	Outflow, 2nd order polynomial extrapolation
 		double uout{};
@@ -827,14 +835,21 @@ public:
         _f1.swap(_f2);
     }
 
-    inline bool convergence(const unsigned int t){
-        if (t == 0)
-            _df0 = 1.0 / rmsError();
+    inline bool convergence(const unsigned long long t){
+        if (t == 0) {
+            double err0 = rmsError();
+            _df0 = (err0 > 0.0) ? (1.0 / err0) : 1.0;
+        }
         if (t % 1000 == 0) {
             _df = rmsError() * _df0;
-            if (t / 1000 == _error.size())
-                _error.resize(2 * t / 1000);
-            _error[t / 1000] = _df;
+            if (isnan(_df) || isinf(_df)) {
+                printf("Diverged at iteration %llu\n", t);
+                exit(1);
+            }
+            size_t idx = static_cast<size_t>(t / 1000);
+            if (idx >= _error.size())
+                _error.resize(2 * idx + 1);
+            _error[idx] = _df;
         }
         if (t % prntInt == 0) {
             cout << "\nIteration " << t << ":" << endl;
@@ -855,8 +870,8 @@ public:
         for (int i = 0; i < N; i++){
             for (int j = 0; j < M; j++){
                 ind1 = LU2(i,j);
-				fTotalx = _forceX[ind1] + _fBodyX;
-				fTotaly = _forceY[ind1] + _fBodyY;
+				fTotalx = (IB == 1) ? _fBodyX : (_forceX[ind1] + _fBodyX);
+				fTotaly = (IB == 1) ? _fBodyY : (_forceY[ind1] + _fBodyY);
                 temp = _f2[LU3(i,j,0)] + _f2[LU3(i,j,1)] + _f2[LU3(i,j,2)] + _f2[LU3(i,j,3)] + _f2[LU3(i,j,4)] + _f2[LU3(i,j,5)] + _f2[LU3(i,j,6)] + _f2[LU3(i,j,7)] + _f2[LU3(i,j,8)];
                 _rho[ind1] = temp;
                 _rhobar += (temp / N2);
@@ -936,20 +951,21 @@ public:
 		IBdv = _IBmatrixAyInv * matrixBy;
 
 		//	Spread du to LBM grid
-		double du,dv,ind1;
+		double du,dv;
+		int ind1;
 #pragma omp parallel for collapse(2) private(du,dv,ind1,Dirac)
 		for (int i = (int)_IBrxmn; i <= (int)_IBrxmx; i++){
 			for (int j = (int)_IBrymn; j <= (int)_IBrymx; j++){
 				du = 0.0; dv = 0.0; ind1 = LU2(i,j);_forceX[ind1] = 0.0;_forceY[ind1] = 0.0;
 				for (int k = 0; k < IBN; k++){
 					Dirac = diracdelta(_IBrx[k] - i) * diracdelta(_IBry[k] - j);
-					du += IBdu[k] * Dirac;
-					dv += IBdv[k] * Dirac;
+					du += IBdu[k] * Dirac * _IBds;
+					dv += IBdv[k] * Dirac * _IBds;
 				}
 				_u1[ind1] += du;
 				_u2[ind1] += dv;
-				_forceX[ind1] += 2.0 * du * _rho[ind1];
-				_forceY[ind1] += 2.0 * dv * _rho[ind1];
+				_forceX[ind1] = 2.0 * du * _rho[ind1];
+				_forceY[ind1] = 2.0 * dv * _rho[ind1];
 			}
 		}
     }
@@ -957,8 +973,8 @@ public:
 private:
     vector<double> _f1,_f2,_fstar,_u1,_u2,_rho,_p,_x,_y,_error,_vmag,_stress,_vort,_dudx,_dudy,_dvdx,_dvdy,_forceX,_forceY;
     double _df, _df0, _MACHSTAR, _TAU_P, _OMEGA, _OMEGAm, _CS, _MACH, _rhobar;
-    char _filename1[80];
-    char _filename2[80];
+    char _filename1[128];
+    char _filename2[128];
     double _omega_e,_omega_eps,_omega_q,_omega_nu, _GS[9];
     double _Umax;
 	double _pi = 3.1415926535897;
@@ -1133,6 +1149,7 @@ private:
             for (int i = 0; i < N; i++){
                 for (int j = 0; j < M; j++){
                     ind1 = LU2(i,j);
+                    _stress[ind1] = 0.0;
                     for (int k = 0; k < Q; k++){
                         _stress[ind1] -= (1.0 - 0.5 * _OMEGA) * c[k][0] * c[k][1] * (_f2[LU3(i,j,k)] - calcfeq(k,ind1));
                     }
@@ -1156,7 +1173,7 @@ private:
         double hinv = 1.0 / ((_x[1] - _x[0]) * _Umax);  //  scales derivatives in space and velocity scale
         //        //  d/dx central differences
         for (int i = 1; i < Nm1; i++){
-            for (int j = 1; j < M; j++){
+            for (int j = 0; j < M; j++){
                 ind = LU2(i,j);     //  Current point
                 indE = LU2(i+1,j);  //  West
                 indW = LU2(i-1,j);  //  East
@@ -1213,7 +1230,7 @@ private:
     }
 
     inline double diracdelta(const double x, const int order = 4){
-        const double absx = abs(x);
+        const double absx = fabs(x);
         double phi{};
         const double dx = 1.0;
         switch (order){
