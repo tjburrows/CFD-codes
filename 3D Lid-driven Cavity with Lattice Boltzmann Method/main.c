@@ -67,9 +67,9 @@ void    macrocollideandstream   (void);
 void    HechtBC                 (double *fstar);
 
 //  Global Variables
-double  *fstar,*fp,*u1,*u2,*u3,*rho,*x,*f1,*f2,*vmag;
+double  *fstar,*u1,*u2,*u3,*rho,*x,*f1,*f2,*vmag;
 double  df,df0,ulid,vlid,wlid;
-char    filename[80];
+char    filename[128];
 
 int main(void) {
 
@@ -96,7 +96,7 @@ int main(void) {
     df0 = diff(f2, f1, NQ);
     printf("\nIteration 0:\n");
     printf("df:\t%.3e\n",df0);
-    df0 = 1.0 / df0;
+    df0 = (df0 > 0.0) ? (1.0 / df0) : 1.0;
     swap(&f1,&f2);
 
     //  Rest of iterations
@@ -114,9 +114,15 @@ int main(void) {
             printf("df/df0:\t%.3e\n", df);
             stop = omp_get_wtime() - start;
             printf("Time:\t%.3e s\n", stop);
-            printf("LUPS:\t%.3e s\n", N3 * skip / stop);
+            printf("LUPS:\t%.3e\n", (double)N3 * (double)skip / stop);
             start = omp_get_wtime();
+            if (isnan(df) || isinf(df)) {
+                printf("Diverged at iteration %d\n", t);
+                swap(&f1, &f2);
+                break;
+            }
             if (df < THRESH) {
+                swap(&f1, &f2);
                 break;
             }
         }
@@ -135,7 +141,6 @@ int main(void) {
 void allocate(void){
     initOMP();
     fstar   = malloc_vectord(NQ);
-    fp      = malloc_vectord(NQ);
     f1      = malloc_vectord(NQ);
     f2      = malloc_vectord(NQ);
     u1      = malloc_vectord(N3);
@@ -149,7 +154,6 @@ void allocate(void){
 //  Free Memory
 void freemem(void){
     free_vectord(fstar);
-    free_vectord(fp);
     free_vectord(f1);
     free_vectord(f2);
     free_vectord(u1);
@@ -157,6 +161,7 @@ void freemem(void){
     free_vectord(u3);
     free_vectord(rho);
     free_vectord(x);
+    free_vectord(vmag);
 }
 
 //  Calculate Equilibrium Distribution
@@ -171,7 +176,7 @@ double calcfeq(int c1, int c2, int c3, double w, double u1, double u2, double u3
 //  Initialize Variables
 void initialize(void){
     double feq,U2;
-    sprintf(filename,"Solution_n=%dRe=%d_DIAG=%d_%dRT_M=%.3f.dat",N,Re,DIAG,METHOD+1,MAGIC);
+    snprintf(filename, sizeof(filename), "Solution_n=%dRe=%d_DIAG=%d_%dRT_M=%.3f.dat",N,Re,DIAG,METHOD+1,MAGIC);
     linspace(x,0,Nm1,N);
     zeros(u1,N3);
     zeros(u2,N3);
@@ -196,7 +201,6 @@ void initialize(void){
                 U2 = P2(u1[LU3(i, j, k)])+P2(u2[LU3(i, j, k)])+P2(u3[LU3(i, j, k)]);
                 for (int q = 0; q < Q; q++) {
                     feq = calcfeq(c[q][0], c[q][1], c[q][2], w[q], u1[LU3(i, j, k)], u2[LU3(i, j, k)], u3[LU3(i, j, k)], rho[LU3(i, j, k)],U2);
-                    fp[LU4(i, j, k, q)] = feq;
                     f1[LU4(i, j, k, q)] = feq;
                     f2[LU4(i, j, k, q)] = feq;
                 }
@@ -362,7 +366,7 @@ void zeros(double *array, int n){
 //  Writes Tecplot file
 void datwrite(double *x, double *y, double *z, char name3[], double *value3, char name4[], double *value4, char name5[], double *value5){
     if (SAVETXT==1){
-        macrovars(f2);
+        macrovars(f1);
         calcvmag();
         FILE *fstar = fopen(filename,"w");
         if (fstar == NULL) {
@@ -370,9 +374,9 @@ void datwrite(double *x, double *y, double *z, char name3[], double *value3, cha
             exit(1);
         }
         fprintf(fstar, "TITLE=\"%s\" VARIABLES=\"x\", \"y\", \"z\", \"%s\", \"%s\", \"%s\", \"vmag\" ZONE T=\"%s\" I=%d J=%d K=%d F=POINT\n", filename, name3, name4, name5, filename,N,N,N);
-        for (int i = 0; i < N; i++) {
+        for (int k = 0; k < N; k++) {
             for (int j = 0; j < N ; j++) {
-                for (int k = 0; k < N; k++) {
+                for (int i = 0; i < N; i++) {
                     fprintf(fstar, "%.10f, %.10f, %.10f, %.10f, %.10f, %.10f, %.10f\n", x[i], y[j], z[k], value3[LU3(i, j, k)],value4[LU3(i, j, k)],value5[LU3(i, j, k)],vmag[LU3(i, j, k)]);
                 }
             }
@@ -409,7 +413,7 @@ void HechtBC(double *fstar){
             //  x = 0
             f2[LU4(0,i,j,1)] = f2[LU4(0,i,j,2)];
             Nxy = 0.5*((f2[LU4(0,i,j,3)]+f2[LU4(0,i,j,11)]+f2[LU4(0,i,j,17)]) - (f2[LU4(0,i,j,4)]+f2[LU4(0,i,j,18)]+f2[LU4(0,i,j,12)]));
-            Nxz = 0.5*((f2[LU4(0,i,j,5)]+f2[LU4(0,i,j,14)]+f2[LU4(0,i,j,11)]) - (f2[LU4(0,i,j,6)]+f2[LU4(0,i,j,17)]+f2[LU4(0,i,j,12)]));
+            Nxz = 0.5*((f2[LU4(0,i,j,5)]+f2[LU4(0,i,j,18)]+f2[LU4(0,i,j,11)]) - (f2[LU4(0,i,j,6)]+f2[LU4(0,i,j,17)]+f2[LU4(0,i,j,12)]));
             f2[LU4(0,i,j,13)] = f2[LU4(0,i,j,14)] + Nxy;
             f2[LU4(0,i,j,7)] = f2[LU4(0,i,j,8)] - Nxy;
             f2[LU4(0,i,j,9)] = f2[LU4(0,i,j,10)] - Nxz;
@@ -418,7 +422,7 @@ void HechtBC(double *fstar){
             //  x = Nm1
             f2[LU4(Nm1,i,j,2)] = f2[LU4(Nm1,i,j,1)];
             Nxy = 0.5*((f2[LU4(Nm1,i,j,3)]+f2[LU4(Nm1,i,j,11)]+f2[LU4(Nm1,i,j,17)]) - (f2[LU4(Nm1,i,j,4)]+f2[LU4(Nm1,i,j,18)]+f2[LU4(Nm1,i,j,12)]));
-            Nxz = 0.5*((f2[LU4(Nm1,i,j,5)]+f2[LU4(Nm1,i,j,14)]+f2[LU4(Nm1,i,j,11)]) - (f2[LU4(Nm1,i,j,6)]+f2[LU4(Nm1,i,j,17)]+f2[LU4(Nm1,i,j,12)]));
+            Nxz = 0.5*((f2[LU4(Nm1,i,j,5)]+f2[LU4(Nm1,i,j,18)]+f2[LU4(Nm1,i,j,11)]) - (f2[LU4(Nm1,i,j,6)]+f2[LU4(Nm1,i,j,17)]+f2[LU4(Nm1,i,j,12)]));
             f2[LU4(Nm1,i,j,14)] = f2[LU4(Nm1,i,j,13)] - Nxy;
             f2[LU4(Nm1,i,j,8)] = f2[LU4(Nm1,i,j,7)] + Nxy;
             f2[LU4(Nm1,i,j,10)] = f2[LU4(Nm1,i,j,9)] + Nxz;
@@ -530,9 +534,9 @@ void HechtBC(double *fstar){
         //  Right Back
         temp = 0.25 * (f2[LU4(Nm1, i, 0, 3)] - f2[LU4(Nm1, i, 0, 4)]);
         f2[LU4(Nm1, i, 0, 2)]  = fstar[LU4(Nm1, i, 0, 1)];
-        f2[LU4(Nm1, i, 0, 8)]  = fstar[LU4(Nm1, i, 0, 7)] - temp;
+        f2[LU4(Nm1, i, 0, 8)]  = fstar[LU4(Nm1, i, 0, 7)] + temp;
         f2[LU4(Nm1, i, 0, 10)] = fstar[LU4(Nm1, i,0, 9)];
-        f2[LU4(Nm1, i, 0, 14)] = fstar[LU4(Nm1, i, 0, 13)] + temp;
+        f2[LU4(Nm1, i, 0, 14)] = fstar[LU4(Nm1, i, 0, 13)] - temp;
         f2[LU4(Nm1, i, 0, 16)] = fstar[LU4(Nm1, i, 0, 15)];
 
         f2[LU4(Nm1, i,0, 5)]  = fstar[LU4(Nm1, i,0, 6)];
