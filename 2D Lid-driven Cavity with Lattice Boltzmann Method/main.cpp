@@ -44,16 +44,15 @@ MPI_Status requestStatsDown[nReq]{};
 typedef vector<double> vecType;
 int LU2(int i, int j);
 int LU3(int i, int j, int k);
-void macroVars(const vecType f, vecType &u, vecType &v, vecType &rho,
+void macroVars(const vecType &f, vecType &u, vecType &v, vecType &rho,
                const int ystart, const int yend, double &diff);
 bool convergence(double &diff, const int rank, const int t);
-void exchangeDataUpward(vecType &f, const int rank, const int above,
-                        const int below, const int nProcs);
-void exchangeDataDownward(vecType &f, const int rank, const int above,
-                          const int below, const int nProcs);
-void outputScalar(const string scalarName, const vecType scalar,
+void exchangeDataUpward(vecType &f, const int above, const int below);
+void exchangeDataDownward(vecType &f, const int above, const int below);
+void outputScalar(const string &scalarName, const vecType &scalar,
                   const int rank);
-void streamCollide(vecType &dist, const int yStart, const int yEnd);
+void streamCollide(const vecType &distSrc, vecType &distDst, const int yStart,
+                   const int yEnd);
 
 int main(int argc, char *argv[]) {
     //  Initialize MPI
@@ -66,9 +65,11 @@ int main(int argc, char *argv[]) {
     //  Save number of processes
     MPI_Comm_size(MPI_COMM_WORLD, &nProcs);
 
-    if (nProcs < 3 && rank == 0) {
-        cout << "Error.  Must have 3 or more computing processors." << endl;
-        exit(1);
+    if (nProcs < 3) {
+        if (rank == 0)
+            cout << "Error.  Must have 3 or more computing processors." << endl;
+        MPI_Finalize();
+        return 1;
     }
 
     if (rank == 0) {
@@ -136,6 +137,7 @@ int main(int argc, char *argv[]) {
 
     //  Allocate memory
     vecType dist(sizeF, 0.0);
+    vecType distNext(sizeF, 0.0);
     vecType u(sizeS, 0.0);
     vecType v(sizeS, 0.0);
     vecType x(sizeS, 0.0);
@@ -159,23 +161,26 @@ int main(int argc, char *argv[]) {
     //  Main loop
     for (int t = 0; t < MAXITER; t++) {
         //  Data Transfers (non-blocking)
-        exchangeDataDownward(dist, rank, above, below, nProcs);
-        exchangeDataUpward(dist, rank, above, below, nProcs);
+        exchangeDataDownward(dist, above, below);
+        exchangeDataUpward(dist, above, below);
 
-        //  Stream and macro vars of nodes not touching boundary nodes
-        streamCollide(dist, jStartWoGhosts + 1, jEndWoGhosts - 1);
+        //  Stream and collide nodes not touching boundary nodes
+        streamCollide(dist, distNext, jStartWoGhosts + 1, jEndWoGhosts - 1);
 
         //  Wait for downward data transfers to finish
         MPI_Waitall(nReq, requestsDown, requestStatsDown);
 
         //  Stream nodes that touch ghost nodes on top
-        streamCollide(dist, jEndWoGhosts - 1, jEndWoGhosts);
+        streamCollide(dist, distNext, jEndWoGhosts - 1, jEndWoGhosts);
 
         //  Wait for upward data transfers to finish
         MPI_Waitall(nReq, requestsUp, requestStatsUp);
 
         //  Stream nodes that touch ghost nodes on bottom
-        streamCollide(dist, jStartWoGhosts, jStartWoGhosts + 1);
+        streamCollide(dist, distNext, jStartWoGhosts, jStartWoGhosts + 1);
+
+        //  Swap double buffers after all reads/sends from dist are complete
+        dist.swap(distNext);
 
         if (t % prntInt == 0) {
             diff = 0;
@@ -205,15 +210,14 @@ int main(int argc, char *argv[]) {
 }
 
 // Send data from lower Y layers to upper Y layers
-void exchangeDataUpward(vecType &f, const int rank, const int above,
-                        const int below, const int nProcs) {
+void exchangeDataUpward(vecType &f, const int above, const int below) {
     //  Send top node row upward (all but top row) (only k = 2, 5, 6)
     if (!TOP) {
-        MPI_Isend(&f[LU3(0, jEndWoGhosts - 1, 2)], N, MPI_DOUBLE, above, 1,
+        MPI_Isend(&f[LU3(0, jEndWoGhosts - 1, 2)], N, MPI_DOUBLE, above, 2,
                   MPI_COMM_WORLD, &requestsUp[0]);
-        MPI_Isend(&f[LU3(0, jEndWoGhosts - 1, 5)], N, MPI_DOUBLE, above, 1,
+        MPI_Isend(&f[LU3(0, jEndWoGhosts - 1, 5)], N, MPI_DOUBLE, above, 5,
                   MPI_COMM_WORLD, &requestsUp[1]);
-        MPI_Isend(&f[LU3(0, jEndWoGhosts - 1, 6)], N, MPI_DOUBLE, above, 1,
+        MPI_Isend(&f[LU3(0, jEndWoGhosts - 1, 6)], N, MPI_DOUBLE, above, 6,
                   MPI_COMM_WORLD, &requestsUp[2]);
     } else {
         requestsUp[0] = MPI_REQUEST_NULL;
@@ -224,11 +228,11 @@ void exchangeDataUpward(vecType &f, const int rank, const int above,
     //  Receive bottom ghost node row from below (all but bottom row) (only 2,
     //  5, 6)
     if (!BOTTOM) {
-        MPI_Irecv(&f[LU3(0, jStartWoGhosts - 1, 2)], N, MPI_DOUBLE, below, 1,
+        MPI_Irecv(&f[LU3(0, jStartWoGhosts - 1, 2)], N, MPI_DOUBLE, below, 2,
                   MPI_COMM_WORLD, &requestsUp[3]);
-        MPI_Irecv(&f[LU3(0, jStartWoGhosts - 1, 5)], N, MPI_DOUBLE, below, 1,
+        MPI_Irecv(&f[LU3(0, jStartWoGhosts - 1, 5)], N, MPI_DOUBLE, below, 5,
                   MPI_COMM_WORLD, &requestsUp[4]);
-        MPI_Irecv(&f[LU3(0, jStartWoGhosts - 1, 6)], N, MPI_DOUBLE, below, 1,
+        MPI_Irecv(&f[LU3(0, jStartWoGhosts - 1, 6)], N, MPI_DOUBLE, below, 6,
                   MPI_COMM_WORLD, &requestsUp[5]);
     } else {
         requestsUp[3] = MPI_REQUEST_NULL;
@@ -238,15 +242,14 @@ void exchangeDataUpward(vecType &f, const int rank, const int above,
 }
 
 // Send data from upper Y layers to lower Y layers
-void exchangeDataDownward(vecType &f, const int rank, const int above,
-                          const int below, const int nProcs) {
+void exchangeDataDownward(vecType &f, const int above, const int below) {
     //  Send bottom node row downward (all but bottom row) (only 4, 7, 8)
     if (!BOTTOM) {
-        MPI_Isend(&f[LU3(0, jStartWoGhosts, 4)], N, MPI_DOUBLE, below, 2,
+        MPI_Isend(&f[LU3(0, jStartWoGhosts, 4)], N, MPI_DOUBLE, below, 4,
                   MPI_COMM_WORLD, &requestsDown[0]);
-        MPI_Isend(&f[LU3(0, jStartWoGhosts, 7)], N, MPI_DOUBLE, below, 2,
+        MPI_Isend(&f[LU3(0, jStartWoGhosts, 7)], N, MPI_DOUBLE, below, 7,
                   MPI_COMM_WORLD, &requestsDown[1]);
-        MPI_Isend(&f[LU3(0, jStartWoGhosts, 8)], N, MPI_DOUBLE, below, 2,
+        MPI_Isend(&f[LU3(0, jStartWoGhosts, 8)], N, MPI_DOUBLE, below, 8,
                   MPI_COMM_WORLD, &requestsDown[2]);
     } else {
         requestsDown[0] = MPI_REQUEST_NULL;
@@ -256,11 +259,11 @@ void exchangeDataDownward(vecType &f, const int rank, const int above,
 
     //  Receive top ghost node row from above, (all but top row) (only 4, 7, 8)
     if (!TOP) {
-        MPI_Irecv(&f[LU3(0, jEndWoGhosts, 4)], N, MPI_DOUBLE, above, 2,
+        MPI_Irecv(&f[LU3(0, jEndWoGhosts, 4)], N, MPI_DOUBLE, above, 4,
                   MPI_COMM_WORLD, &requestsDown[3]);
-        MPI_Irecv(&f[LU3(0, jEndWoGhosts, 7)], N, MPI_DOUBLE, above, 2,
+        MPI_Irecv(&f[LU3(0, jEndWoGhosts, 7)], N, MPI_DOUBLE, above, 7,
                   MPI_COMM_WORLD, &requestsDown[4]);
-        MPI_Irecv(&f[LU3(0, jEndWoGhosts, 8)], N, MPI_DOUBLE, above, 2,
+        MPI_Irecv(&f[LU3(0, jEndWoGhosts, 8)], N, MPI_DOUBLE, above, 8,
                   MPI_COMM_WORLD, &requestsDown[5]);
     } else {
         requestsDown[3] = MPI_REQUEST_NULL;
@@ -277,9 +280,10 @@ inline int LU3(const int i, const int j, const int k) {
     return Q * N * j + N * k + i;
 }
 
-// Stream and TRT collide in one step
-void streamCollide(vecType &dist, const int yStart, const int yEnd) {
-    double ft0, ft1, ft2, ft3, ft4, ft5, ft6, ft7, ft8;
+// Stream and TRT collide in one step (pull from distSrc, write to distDst)
+void streamCollide(const vecType &distSrc, vecType &distDst, const int yStart,
+                   const int yEnd) {
+    double ft0{}, ft1{}, ft2{}, ft3{}, ft4{}, ft5{}, ft6{}, ft7{}, ft8{};
     int im1, ip1, jm1, jp1;
     for (int i = 0; i < N; i++) {
         im1 = i - 1;
@@ -289,70 +293,70 @@ void streamCollide(vecType &dist, const int yStart, const int yEnd) {
             jm1 = j - 1;
 
             //  k = 0
-            ft0 = dist[LU3(i, j, 0)];
+            ft0 = distSrc[LU3(i, j, 0)];
 
             // Interior
             if (i > 0) {
-                ft1 = dist[LU3(im1, j, 1)];
+                ft1 = distSrc[LU3(im1, j, 1)];
 
                 if (j > 0) {
-                    ft5 = dist[LU3(im1, jm1, 5)];
+                    ft5 = distSrc[LU3(im1, jm1, 5)];
                 }
 
                 if (jp1 < jEndWGhosts) {
-                    ft8 = dist[LU3(im1, jp1, 8)];
+                    ft8 = distSrc[LU3(im1, jp1, 8)];
                 }
             }
 
             // Left Wall
             else {
-                ft1 = dist[LU3(i, j, 3)];
-                ft5 = dist[LU3(i, j, 7)];
-                ft8 = dist[LU3(i, j, 6)];
+                ft1 = distSrc[LU3(i, j, 3)];
+                ft5 = distSrc[LU3(i, j, 7)];
+                ft8 = distSrc[LU3(i, j, 6)];
             }
 
             // Interior
             if (ip1 < N) {
-                ft3 = dist[LU3(ip1, j, 3)];
+                ft3 = distSrc[LU3(ip1, j, 3)];
 
                 if (j > 0) {
-                    ft6 = dist[LU3(ip1, jm1, 6)];
+                    ft6 = distSrc[LU3(ip1, jm1, 6)];
                 }
 
                 if (jp1 < jEndWGhosts) {
-                    ft7 = dist[LU3(ip1, jp1, 7)];
+                    ft7 = distSrc[LU3(ip1, jp1, 7)];
                 }
             }
 
             // Right wall
             else {
-                ft3 = dist[LU3(i, j, 1)];
-                ft6 = dist[LU3(i, j, 8)];
-                ft7 = dist[LU3(i, j, 5)];
+                ft3 = distSrc[LU3(i, j, 1)];
+                ft6 = distSrc[LU3(i, j, 8)];
+                ft7 = distSrc[LU3(i, j, 5)];
             }
 
             // Interior
             if (j > 0) {
-                ft2 = dist[LU3(i, jm1, 2)];
+                ft2 = distSrc[LU3(i, jm1, 2)];
             }
 
             // Bottom wall
             else if (BOTTOM) {
-                ft2 = dist[LU3(i, j, 4)];
-                ft5 = dist[LU3(i, j, 7)];
-                ft6 = dist[LU3(i, j, 8)];
+                ft2 = distSrc[LU3(i, j, 4)];
+                ft5 = distSrc[LU3(i, j, 7)];
+                ft6 = distSrc[LU3(i, j, 8)];
             }
 
             // Interior
             if (jp1 < jEndWGhosts) {
-                ft4 = dist[LU3(i, jp1, 4)];
+                ft4 = distSrc[LU3(i, jp1, 4)];
             }
 
             // Top Wall
             else if (TOP) {
-                ft4 = dist[LU3(i, j, 2)];
-                ft7 = dist[LU3(i, j, 5)] - 6.0 * wd * Ulid;
-                ft8 = dist[LU3(i, j, 6)] + 6.0 * wd * Ulid;
+                ft4 = distSrc[LU3(i, j, 2)];
+                ft7 = distSrc[LU3(i, j, 5)] - 6.0 * wd * Ulid;
+                ft8 = distSrc[LU3(i, j, 6)] + 6.0 * wd * Ulid;
             }
 
             // Macroscopic Variables
@@ -374,7 +378,7 @@ void streamCollide(vecType &dist, const int yStart, const int yEnd) {
             const double wddrho = wd * drho;
 
             // k = 0
-            dist[LU3(i, j, 0)] = ft0 - OMEGA * (ft0 - w0 * (drho - u2x15));
+            distDst[LU3(i, j, 0)] = ft0 - OMEGA * (ft0 - w0 * (drho - u2x15));
 
             // k = 1,3
             cdotu = ux;
@@ -382,8 +386,8 @@ void streamCollide(vecType &dist, const int yStart, const int yEnd) {
             feqTerm2 = 3.0 * wS * cdotu;
             fplus = halfOmega * ((ft1 + ft3) - 2 * feqTerm1);
             fminus = halfOmegaMinus * ((ft1 - ft3) - 2 * feqTerm2);
-            dist[LU3(i, j, 1)] = ft1 - fplus - fminus;
-            dist[LU3(i, j, 3)] = ft3 - fplus + fminus;
+            distDst[LU3(i, j, 1)] = ft1 - fplus - fminus;
+            distDst[LU3(i, j, 3)] = ft3 - fplus + fminus;
 
             // k = 2,4
             cdotu = uy;
@@ -391,8 +395,8 @@ void streamCollide(vecType &dist, const int yStart, const int yEnd) {
             feqTerm2 = 3.0 * wS * cdotu;
             fplus = halfOmega * ((ft2 + ft4) - 2 * feqTerm1);
             fminus = halfOmegaMinus * ((ft2 - ft4) - 2 * feqTerm2);
-            dist[LU3(i, j, 2)] = ft2 - fplus - fminus;
-            dist[LU3(i, j, 4)] = ft4 - fplus + fminus;
+            distDst[LU3(i, j, 2)] = ft2 - fplus - fminus;
+            distDst[LU3(i, j, 4)] = ft4 - fplus + fminus;
 
             // k = 5,7
             cdotu = ux + uy;
@@ -400,8 +404,8 @@ void streamCollide(vecType &dist, const int yStart, const int yEnd) {
             feqTerm2 = 3.0 * wd * cdotu;
             fplus = halfOmega * ((ft5 + ft7) - 2 * feqTerm1);
             fminus = halfOmegaMinus * ((ft5 - ft7) - 2 * feqTerm2);
-            dist[LU3(i, j, 5)] = ft5 - fplus - fminus;
-            dist[LU3(i, j, 7)] = ft7 - fplus + fminus;
+            distDst[LU3(i, j, 5)] = ft5 - fplus - fminus;
+            distDst[LU3(i, j, 7)] = ft7 - fplus + fminus;
 
             // k = 6,8
             cdotu = -ux + uy;
@@ -409,16 +413,16 @@ void streamCollide(vecType &dist, const int yStart, const int yEnd) {
             feqTerm2 = 3.0 * wd * cdotu;
             fplus = halfOmega * ((ft6 + ft8) - 2 * feqTerm1);
             fminus = halfOmegaMinus * ((ft6 - ft8) - 2 * feqTerm2);
-            dist[LU3(i, j, 6)] = ft6 - fplus - fminus;
-            dist[LU3(i, j, 8)] = ft8 - fplus + fminus;
+            distDst[LU3(i, j, 6)] = ft6 - fplus - fminus;
+            distDst[LU3(i, j, 8)] = ft8 - fplus + fminus;
         }
     }
 }
 
 // Compute macro variables (velocity, density) from distribution
-void macroVars(const vecType f, vecType &u, vecType &v, vecType &rho,
+void macroVars(const vecType &f, vecType &u, vecType &v, vecType &rho,
                const int yStart, const int yEnd, double &diff) {
-    double temp, new_r, new_u, new_v;
+    double new_r, new_u, new_v;
     double f0, f1, f2, f3, f4, f5, f6, f7, f8;
     int ind1{};
     for (int i = 0; i < N; i++) {
@@ -460,17 +464,21 @@ bool convergence(double &diff, const int rank, const int t) {
     diff = sqrt(globalProps[0]);
 
     if (t == 0) {
-        df0 = 1.0 / diff;
+        df0 = (diff > 0.0) ? (1.0 / diff) : 1.0;
         if (rank == 0) printf("Iteration\tdf/df0\t\tMLUPS\n");
     }
 
     df = diff * df0;
+    if (isnan(df) || isinf(df)) {
+        if (rank == 0) printf("Diverged at iteration %d\n", t);
+        MPI_Abort(MPI_COMM_WORLD, 1);
+    }
     if (t % prntInt == 0) {
         stop = MPI_Wtime();
         if (rank == 0) {
+            double steps = (t == 0) ? 1.0 : static_cast<double>(prntInt);
             printf("%.3e\t%.3e\t%.1f\n", (double)t, df,
-                   prntInt * N * M / (1E6 * (stop - start)));
-            if (isinf(df)) exit(1);
+                   steps * N * M / (1E6 * (stop - start)));
         }
         start = stop;
     }
@@ -479,7 +487,7 @@ bool convergence(double &diff, const int rank, const int t) {
 
 // Write to disk portion of solution
 // Rank 0 starts file, others append
-void outputScalar(const string scalarName, const vecType scalar,
+void outputScalar(const string &scalarName, const vecType &scalar,
                   const int rank) {
     char fileNameChar[100]{};
     snprintf(fileNameChar, sizeof(fileNameChar), "Re=%.0f_N=%d_M=%d_%s.bin", Re,
