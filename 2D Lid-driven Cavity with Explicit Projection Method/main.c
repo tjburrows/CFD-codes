@@ -54,8 +54,8 @@ int main(void) {
     double *Vp      = malloc_vectord(N*(N-1));
     double *Pp      = malloc_vectord(N*N);
     double *Pp2     = malloc_vectord(N*N);
-    double *xP      = malloc_vectord(N*N);
-    double *yP      = malloc_vectord(N*N);
+    double *xP      = malloc_vectord(N);
+    double *yP      = malloc_vectord(N);
     double *Hx      = malloc_vectord(N*(N-1));
     double *Hy      = malloc_vectord(N*(N-1));
     double Ue,Uw,Un,Us,Vn,Vs,UP,UE,UW,US,UN,Vne,Vnw,Vse,Vsw,VP,VE,VW,VN,VS,Une,Unw,Use,Usw,Ve,Vw;
@@ -67,7 +67,7 @@ int main(void) {
     linspace(xP, -dx/2.0, H+dx/2.0, N);
     copy(xP,yP,N);
     char   filename[80];
-    sprintf(filename,"Solution_n=%dRe=%.0f.txt",N,Re);
+    snprintf(filename, sizeof(filename), "Solution_n=%dRe=%.0f.txt", N, Re);
 
     if (DEBUG == 1){
         printf("dx = %.3f\n", dx);
@@ -143,22 +143,32 @@ int main(void) {
             }
         }
 
-        //  Solve for Pressure
-        double PE,PW,PN,PS,Hxe,Hxw,Hyn,Hys;
+        //  Solve for Pressure using race-free Red-Black SOR
+        double PE,PW,PN,PS,Hxe,Hxw,Hyn,Hys,divU;
         for (int kk = 0; kk < MAXITER; kk++) {
             copy(P,Pp2,N*N);
-#pragma omp parallel for private(PE,PW,PN,PS,Hxe,Hxw,Hyn,Hys) collapse(2)
-            for (int i = 1; i < N - 1; i++) {
-                for (int j = 1; j < N - 1; j++) {
-                    PE = P[LU(i+1,j,N)];
-                    PW = P[LU(i-1,j,N)];
-                    PN = P[LU(i,j+1,N)];
-                    PS = P[LU(i,j-1,N)];
-                    Hxe = Hx[LU(i,j,N-1)];
-                    Hxw = Hx[LU(i-1,j,N-1)];
-                    Hyn = Hy[LU(i,j,N)];
-                    Hys = Hy[LU(i,j-1,N)];
-                    P[LU(i,j,N)] =  (1.0 - OMEGA) * Pp2[LU(i,j,N)] + OMEGA * (-1.0/(2.0*(P2(dx) + P2(dy)))) * (dx * P2(dy) * (Hxe - Hxw) + dy * P2(dx) * (Hyn - Hys) - P2(dy) * (PE + PW) - P2(dx) * (PN + PS));
+            for (int color = 0; color < 2; color++) {
+#pragma omp parallel for private(PE,PW,PN,PS,Hxe,Hxw,Hyn,Hys,divU) collapse(2)
+                for (int i = 1; i < N - 1; i++) {
+                    for (int j = 1; j < N - 1; j++) {
+                        if ((i + j) % 2 != color) continue;
+                        PE = P[LU(i+1,j,N)];
+                        PW = P[LU(i-1,j,N)];
+                        PN = P[LU(i,j+1,N)];
+                        PS = P[LU(i,j-1,N)];
+                        Hxe = Hx[LU(i,j,N-1)];
+                        Hxw = Hx[LU(i-1,j,N-1)];
+                        Hyn = Hy[LU(i,j,N)];
+                        Hys = Hy[LU(i,j-1,N)];
+                        divU = (Up[LU(i,j,N-1)] - Up[LU(i-1,j,N-1)]) / dx +
+                               (Vp[LU(i,j,N)] - Vp[LU(i,j-1,N)]) / dy;
+                        double rhs = (Hxe - Hxw) / dx + (Hyn - Hys) / dy + divU / dt;
+                        P[LU(i,j,N)] = (1.0 - OMEGA) * P[LU(i,j,N)] +
+                                       OMEGA * (-1.0 / (2.0 * (P2(dx) + P2(dy)))) *
+                                           (P2(dx) * P2(dy) * rhs -
+                                            P2(dy) * (PE + PW) -
+                                            P2(dx) * (PN + PS));
+                    }
                 }
             }
             enforceBCs(U,V,P);
@@ -168,10 +178,16 @@ int main(void) {
 
         }
 
-        //  Rezero Pressure mean
-        double pmean = mean(P,N*N);
+        //  Rezero Pressure mean (over interior cells, then update ghost cells)
+        double pmean = 0.0;
         for (int i = 1; i < N - 1; i++) {
             for (int j = 1; j < N - 1; j++) {
+                pmean += P[LU(i,j,N)];
+            }
+        }
+        pmean /= (double)((N - 2) * (N - 2));
+        for (int i = 0; i < N; i++) {
+            for (int j = 0; j < N; j++) {
                 P[LU(i,j,N)] -= pmean;
             }
         }
@@ -208,13 +224,17 @@ int main(void) {
         if (DEBUG)
             printint = 1;
         if (k % printint == 0){
+            stop = omp_get_wtime();
             printf("\nIteration %d:\n", k);
             printf("du:\t%.3e\n",du);
             printf("dv:\t%.3e\n",dv);
             printf("dp:\t%.3e\n",dp);
+            printf("Time:\t%.3e s\n", stop-start);
         }
-        stop = omp_get_wtime();
-        printf("Time:\t%.3e s\n", stop-start);
+        if (isnan(dp) || isinf(dp)) {
+            printf("Diverged at iteration %d\n", k);
+            break;
+        }
         //  Test if converged
         if (dp < THRESH){
             break;
@@ -230,9 +250,9 @@ int main(void) {
 	
 	//	Export tecplot files
 	if (SAVETXT==1){
-	    sprintf(filename,"ugrid_n=%dRe=%.0f.dat",N,Re);
+	    snprintf(filename, sizeof(filename), "ugrid_n=%dRe=%.0f.dat", N, Re);
 		datwrite1(filename, "x", xU, "y", yP, "u",U,N-1,N);
-		sprintf(filename,"vgrid_n=%dRe=%.0f.dat",N,Re);
+		snprintf(filename, sizeof(filename), "vgrid_n=%dRe=%.0f.dat", N, Re);
 		datwrite1(filename, "x", xP, "y", xU, "v",V,N,N-1);	
 	}
 
@@ -272,9 +292,10 @@ void linspace(double *array, double start, double stop, int num){
 
 //  Allocates memory for 1D array of doubles
 double *malloc_vectord(int n1) {
-    if (n1 <= 0)                                    //  Checks for invalid inputs
+    if (n1 <= 0) {                                  //  Checks for invalid inputs
         printf("Invalid input into malloc_vectord\n");
-    else {
+        return NULL;
+    } else {
         double *mat = malloc(n1 * sizeof(double));
         if (mat == NULL)
             printf("Error allocating memory!");
@@ -304,8 +325,8 @@ void datwrite(char filename[], char name1[], double *x, char name2[], double *y,
         exit(1);
     }
     fprintf(f, "TITLE=\"%s\" VARIABLES=\"%s\", \"%s\", \"%s\", \"%s\", \"%s\" ZONE T=\"%s\" I=%d J=%d F=POINT\n", filename,  name1, name2, name3, name4, name5, filename,N-2,N-2);
-    for (int i = 1; i < N - 1; i++) {
-        for (int j = 1; j < N - 1; j++) {
+    for (int j = 1; j < N - 1; j++) {
+        for (int i = 1; i < N - 1; i++) {
             fprintf(f, "%.10e, %.10e, %.10e, %.10e, %.10e\n", x[i], y[j], value3[LU(i,j, N)],value4[LU(i,j, N)],value5[LU(i,j, N)]);
         }
     }
@@ -322,7 +343,7 @@ void datwrite1(char filename[], char name1[], double *x, char name2[], double *y
     fprintf(f, "TITLE=\"%s\" VARIABLES=\"%s\", \"%s\", \"%s\" ZONE T=\"%s\" I=%d J=%d F=POINT\n", filename,  name1, name2, name3, filename,nx-2,ny-2);
     for (int j = 1; j < ny-1; j++) {
         for (int i = 1; i < nx-1; i++) {
-            fprintf(f, "%.10e, %.10e, %.10e,\n", x[i], y[j], value3[LU(i,j, nx)]);
+            fprintf(f, "%.10e, %.10e, %.10e\n", x[i], y[j], value3[LU(i,j, nx)]);
         }
     }
     fclose(f);
